@@ -1,8 +1,9 @@
 #include "SettingsStorage.h"
+#include "Config.h"
 #include <EEPROM.h>
 
 // =========================================================================
-// RamStorage Implementation
+// RAM STORAGE
 // =========================================================================
 void RamStorage::load(BrooderSettings& settings) {
     settings.boosterEnabled = DEFAULT_BOOSTER_ENABLED;
@@ -20,7 +21,7 @@ const char* RamStorage::getName() const {
 }
 
 // =========================================================================
-// EepromStorage Implementation
+// WEAR-LEVELED EEPROM STORAGE
 // =========================================================================
 int EepromStorage::totalSlots() const {
     return (EEPROM.length() - START_ADDR) / sizeof(EepromRecord);

@@ -1,30 +1,38 @@
 #pragma once
 #include <Arduino.h>
 
-// Sensor Configuration
-constexpr uint8_t DHT_PIN  = 2;
-constexpr uint8_t DHT_TYPE = 11; // DHT22; use 11 for DHT11
+// =========================================================================
+// 1. HARDWARE PINS & SENSOR TYPE
+// =========================================================================
+constexpr uint8_t DHT_PIN     = 2;
+constexpr uint8_t DHT_TYPE    = 11; // DHT11 (11); use 22 for DHT22
+constexpr uint8_t RELAY_1_PIN = 7;     // Main 50W ceramic bulb
+constexpr uint8_t RELAY_2_PIN = 8;     // Booster 50W ceramic bulb
+constexpr uint8_t BUZZER_PIN  = 11;    // Passive/Active Buzzer
 
-// Relay Pins
-constexpr uint8_t RELAY_1_PIN = 7; // Main 50W ceramic bulb
-constexpr uint8_t RELAY_2_PIN = 8; // Booster 50W ceramic bulb
-
-// Default Startup Settings
+// =========================================================================
+// 2. DEFAULT STARTUP SETTINGS
+// =========================================================================
 constexpr bool DEFAULT_USE_EEPROM      = false;
 constexpr bool DEFAULT_BOOSTER_ENABLED = false;
 constexpr uint8_t DEFAULT_CHICK_WEEK   = 1;
 
-// Timers & Failsafe Limits
-constexpr unsigned long SENSOR_READ_INTERVAL_MS = 2000UL;   // Read DHT every 2 seconds
-constexpr unsigned long MIN_SWITCH_INTERVAL_MS  = 15000UL;  // 15 sec relay anti-flicker cooldown
-constexpr unsigned long MAX_HEATING_NO_RISE_MS  = 900000UL; // 15 min max heating without +0.5C rise
-constexpr float MIN_EXPECTED_TEMP_RISE_C        = 0.5f;
-constexpr uint8_t MAX_BAD_READINGS              = 3;
-constexpr float MIN_VALID_TEMP                  = 15.0f;
-constexpr float MAX_VALID_TEMP                  = 45.0f;
+// =========================================================================
+// 3. TEMPERATURE THRESHOLDS & HYSTERESIS
+// =========================================================================
+constexpr float TEMP_HYSTERESIS_C = 1.0f;
+constexpr float WEEK1_OFF_TEMP_C  = 35.5f;
+constexpr float WEEK2_OFF_TEMP_C  = 32.5f;
+constexpr float WEEK3_OFF_TEMP_C  = 29.5f;
+constexpr float WEEK4_OFF_TEMP_C  = 26.5f;
 
-// Shared Settings Data Structure
-struct BrooderSettings {
-    bool boosterEnabled;
-    uint8_t chickWeek;
-};
+// =========================================================================
+// 4. TIMERS & FAILSAFE LIMITS
+// =========================================================================
+constexpr unsigned long SENSOR_READ_INTERVAL_MS = 2000UL;    // 2 seconds
+constexpr unsigned long MIN_SWITCH_INTERVAL_MS  = 10000UL;   // 10 sec relay cooldown
+constexpr unsigned long MAX_HEATING_NO_RISE_MS  = 1800000UL; // 30 min stuck-heat limit
+constexpr float MIN_EXPECTED_TEMP_RISE_C        = 0.5f;
+constexpr uint8_t MAX_BAD_READINGS              = 10;
+constexpr float MIN_VALID_TEMP_C                = 15.0f;
+constexpr float MAX_VALID_TEMP_C                = 45.0f;

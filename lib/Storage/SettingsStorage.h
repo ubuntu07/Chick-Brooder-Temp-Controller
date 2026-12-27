@@ -1,7 +1,11 @@
 #pragma once
-#include "Config.h"
+#include <Arduino.h>
 
-// Base Interface Class
+struct BrooderSettings {
+    bool boosterEnabled;
+    uint8_t chickWeek;
+};
+
 class SettingsStorage {
 public:
     virtual void load(BrooderSettings& settings) = 0;
@@ -10,7 +14,6 @@ public:
     virtual ~SettingsStorage() {}
 };
 
-// Class A: Volatile RAM Storage
 class RamStorage : public SettingsStorage {
 public:
     void load(BrooderSettings& settings) override;
@@ -18,11 +21,10 @@ public:
     const char* getName() const override;
 };
 
-// Class B: Circular Wear-Leveled EEPROM Storage
 class EepromStorage : public SettingsStorage {
 private:
     static constexpr uint8_t RECORD_MARKER = 0xA5;
-    static constexpr int START_ADDR = 1; // Address 0 is reserved for E1/E0 mode flag
+    static constexpr int START_ADDR = 1; // Address 0 is reserved for E1/E0 flag
 
     struct EepromRecord {
         uint8_t marker;

@@ -1,68 +1,47 @@
 #include "BrooderController.h"
 #include <EEPROM.h>
 
-DualBrooderController::DualBrooderController(uint8_t dhtPin, uint8_t dhtType, uint8_t r1, uint8_t r2,
-                                             RamStorage& rStore, EepromStorage& eStore)
-    : sensor(dhtPin, dhtType), ramStore(rStore), eepromStore(eStore),
-      activeStorage(&rStore), mainPin(r1), boosterPin(r2) {}
+DualBrooderController::DualBrooderController(uint8_t dhtPin, uint8_t dhtType, uint8_t r1Pin, uint8_t r2Pin,
+                                             RamStorage& rStore, EepromStorage& eStore, uint8_t buzPin)
+    : sensor(dhtPin, dhtType, MIN_VALID_TEMP_C, MAX_VALID_TEMP_C),
+      mainRelay(r1Pin, true),
+      boosterRelay(r2Pin, true),
+      buzzer(buzPin),
+      ramStore(rStore),
+      eepromStore(eStore),
+      activeStorage(&rStore) {}
 
 void DualBrooderController::applyWeekThresholds() {
     switch (settings.chickWeek) {
-        case 1:
-            targetOnTemp = 34.0f; targetOffTemp = 35.5f;
-            break;
-        case 2:
-            targetOnTemp = 31.0f; targetOffTemp = 32.5f;
-            break;
-        case 3:
-            targetOnTemp = 28.0f; targetOffTemp = 29.5f;
-            break;
+        case 1:  targetOffTemp = WEEK1_OFF_TEMP_C; break;
+        case 2:  targetOffTemp = WEEK2_OFF_TEMP_C; break;
+        case 3:  targetOffTemp = WEEK3_OFF_TEMP_C; break;
         case 4:
-        default:
-            targetOnTemp = 25.0f; targetOffTemp = 26.5f;
-            break;
+        default: targetOffTemp = WEEK4_OFF_TEMP_C; break;
     }
-}
-
-void DualBrooderController::writeRelay(uint8_t pin, bool turnOn) {
-    digitalWrite(pin, turnOn ? LOW : HIGH);
+    targetOnTemp = targetOffTemp - TEMP_HYSTERESIS_C;
 }
 
 void DualBrooderController::forceBothBulbsOn(unsigned long now) {
-    if (!mainOn) {
-        mainOn = true;
-        lastMainSwitchTime = now;
-        writeRelay(mainPin, true);
-    }
-    if (!boosterOn) {
-        boosterOn = true;
-        lastBoosterSwitchTime = now;
-        writeRelay(boosterPin, true);
-    }
+    mainRelay.setState(true, now);
+    boosterRelay.setState(true, now);
 }
 
 void DualBrooderController::setHeaters(bool desiredState, unsigned long now) {
-    if (desiredState != mainOn && (now - lastMainSwitchTime >= MIN_SWITCH_INTERVAL_MS)) {
-        mainOn = desiredState;
-        lastMainSwitchTime = now;
-        writeRelay(mainPin, mainOn);
-    }
+    bool desiredBooster = settings.boosterEnabled && desiredState;
 
-    bool desiredBooster = settings.boosterEnabled ? desiredState : false;
-    if (desiredBooster != boosterOn && (now - lastBoosterSwitchTime >= MIN_SWITCH_INTERVAL_MS)) {
-        boosterOn = desiredBooster;
-        lastBoosterSwitchTime = now;
-        writeRelay(boosterPin, boosterOn);
+    if (mainRelay.setStateWithCooldown(desiredState, now, MIN_SWITCH_INTERVAL_MS)) {
+        boosterRelay.setState(desiredBooster, now);
+    } else if (desiredBooster != boosterRelay.isOn()) {
+        boosterRelay.setStateWithCooldown(desiredBooster, now, MIN_SWITCH_INTERVAL_MS);
     }
 }
 
 void DualBrooderController::emergencyShutoff() {
-    mainOn = false;
-    boosterOn = false;
+    mainRelay.forceOff();
+    boosterRelay.forceOff();
     bulbForce = false;
     trackingHeatRise = false;
-    writeRelay(mainPin, false);
-    writeRelay(boosterPin, false);
 }
 
 void DualBrooderController::printHelpAndStatus() {
@@ -73,12 +52,14 @@ void DualBrooderController::printHelpAndStatus() {
     Serial.print(F(" (Target: ")); Serial.print(targetOnTemp, 1);
     Serial.print(F("C - ")); Serial.print(targetOffTemp, 1); Serial.println(F("C)"));
     Serial.print(F("Booster Mode   : ")); Serial.println(settings.boosterEnabled ? F("ON (Large Box - Synced)") : F("OFF (Small Box)"));
+    Serial.print(F("Buzzer Audio   : ")); Serial.println(buzzer.isMuted() ? F("MUTED") : F("ACTIVE"));
     Serial.println(F("-------------------------------------------------------"));
     Serial.println(F("Commands (type and press Enter):"));
     Serial.println(F("  F1 / F0   -> Force BOTH bulbs ON (F1) or Normal Auto (F0)"));
     Serial.println(F("  B1 / B0   -> Booster Bulb ON (B1) or OFF (B0)"));
     Serial.println(F("  W1 .. W4  -> Set Chick Age Week (W1=35C, W2=32C, W3=29C, W4=26C)"));
     Serial.println(F("  E1 / E0   -> Turn EEPROM ON (E1) or OFF / RAM only (E0)"));
+    Serial.println(F("  M1 / M0   -> Mute Buzzer (M1) or Unmute Buzzer (M0)"));
     Serial.println(F("  R         -> Reset locked sensor/thermal fault"));
     Serial.println(F("  H or ?    -> Show this menu"));
     Serial.println(F("=======================================================\n"));
@@ -104,20 +85,19 @@ void DualBrooderController::handleSerialCommands() {
                 if (!systemLockedFault) {
                     forceBothBulbsOn(now);
                 }
+                buzzer.playAck();
                 Serial.println(F("[CMD] FORCE MODE ON: Both bulbs locked ON (ignoring temp)."));
             } else if (arg == '0') {
                 bulbForce = false;
-                mainOn = false;
-                boosterOn = false;
-                writeRelay(mainPin, false);
-                writeRelay(boosterPin, false);
-
-                lastMainSwitchTime = now - MIN_SWITCH_INTERVAL_MS;
-                lastBoosterSwitchTime = now - MIN_SWITCH_INTERVAL_MS;
+                mainRelay.forceOff();
+                boosterRelay.forceOff();
+                mainRelay.resetCooldown(now, MIN_SWITCH_INTERVAL_MS);
+                boosterRelay.resetCooldown(now, MIN_SWITCH_INTERVAL_MS);
                 lastSensorReadTime = now - SENSOR_READ_INTERVAL_MS;
-
+                buzzer.playAck();
                 Serial.println(F("[CMD] FORCE MODE OFF: Resuming normal temperature control."));
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Invalid Force command. Use F1 or F0."));
             }
             break;
@@ -127,14 +107,17 @@ void DualBrooderController::handleSerialCommands() {
                 eepromEnabled = true;
                 EEPROM.update(ADDR_EEPROM_FLAG, FLAG_ON);
                 activeStorage = &eepromStore;
+                buzzer.playAck();
                 Serial.println(F("[CMD] EEPROM turned ON! Saving current active settings..."));
                 activeStorage->save(settings);
             } else if (arg == '0') {
                 eepromEnabled = false;
                 EEPROM.update(ADDR_EEPROM_FLAG, FLAG_OFF);
                 activeStorage = &ramStore;
+                buzzer.playAck();
                 Serial.println(F("[CMD] EEPROM turned OFF! Switched to RamStorage."));
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Invalid EEPROM command. Use E1 or E0."));
             }
             break;
@@ -144,25 +127,24 @@ void DualBrooderController::handleSerialCommands() {
                 if (!settings.boosterEnabled) {
                     settings.boosterEnabled = true;
                     settingChanged = true;
-                    if (mainOn && !boosterOn) {
-                        boosterOn = true;
-                        lastBoosterSwitchTime = now;
-                        writeRelay(boosterPin, true);
+                    if (mainRelay.isOn() && !boosterRelay.isOn()) {
+                        boosterRelay.setState(true, now);
                     }
                 }
+                buzzer.playAck();
                 Serial.println(F("[CMD] Booster Mode: ON (Large Box - Synced with Main)"));
             } else if (arg == '0') {
                 if (settings.boosterEnabled) {
                     settings.boosterEnabled = false;
                     settingChanged = true;
                 }
-                if (!bulbForce && boosterOn) {
-                    boosterOn = false;
-                    lastBoosterSwitchTime = now;
-                    writeRelay(boosterPin, false);
+                if (!bulbForce && boosterRelay.isOn()) {
+                    boosterRelay.setState(false, now);
                 }
+                buzzer.playAck();
                 Serial.println(F("[CMD] Booster Mode: OFF (Small Box)"));
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Invalid Booster command. Use B1 or B0."));
             }
             break;
@@ -175,6 +157,7 @@ void DualBrooderController::handleSerialCommands() {
                     applyWeekThresholds();
                     settingChanged = true;
                 }
+                buzzer.playAck();
                 Serial.print(F("[CMD] Chick Age set to Week "));
                 Serial.print(settings.chickWeek);
                 Serial.print(F(" (Target: "));
@@ -183,18 +166,36 @@ void DualBrooderController::handleSerialCommands() {
                 Serial.print(targetOffTemp, 1);
                 Serial.println(F("C)"));
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Invalid week. Send W1, W2, W3, or W4."));
             }
             break;
         }
+
+        case 'M':
+            if (arg == '1') {
+                buzzer.setMuted(true);
+                Serial.println(F("[CMD] Buzzer MUTED."));
+            } else if (arg == '0') {
+                buzzer.setMuted(false);
+                buzzer.playAck();
+                Serial.println(F("[CMD] Buzzer UNMUTED."));
+            } else {
+                buzzer.playError();
+                Serial.println(F("[ERR] Invalid Mute command. Use M1 or M0."));
+            }
+            break;
 
         case 'R':
             if (cmd.length() == 1) {
                 systemLockedFault = false;
                 consecutiveBadReads = 0;
                 trackingHeatRise = false;
+                buzzer.stop();
+                buzzer.playAck();
                 Serial.println(F("[CMD] Fault reset! Resuming normal operation."));
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Send 'R' alone to reset fault."));
             }
             break;
@@ -202,13 +203,16 @@ void DualBrooderController::handleSerialCommands() {
         case 'H':
         case '?':
             if (cmd.length() == 1) {
+                buzzer.playAck();
                 printHelpAndStatus();
             } else {
+                buzzer.playError();
                 Serial.println(F("[ERR] Send 'H' or '?' for menu."));
             }
             break;
 
         default:
+            buzzer.playError();
             Serial.print(F("[ERR] Unknown command: "));
             Serial.println(cmd);
             printHelpAndStatus();
@@ -222,10 +226,11 @@ void DualBrooderController::handleSerialCommands() {
 
 void DualBrooderController::begin() {
     Serial.begin(115200);
-    pinMode(mainPin, OUTPUT);
-    pinMode(boosterPin, OUTPUT);
-    emergencyShutoff();
+    mainRelay.begin();
+    boosterRelay.begin();
     sensor.begin();
+    buzzer.begin();
+    buzzer.playStartup();
 
     uint8_t savedFlag = EEPROM.read(ADDR_EEPROM_FLAG);
     if (savedFlag == FLAG_ON) {
@@ -244,11 +249,29 @@ void DualBrooderController::begin() {
     applyWeekThresholds();
 
     unsigned long now = millis();
-    lastMainSwitchTime = now - MIN_SWITCH_INTERVAL_MS;
-    lastBoosterSwitchTime = now - MIN_SWITCH_INTERVAL_MS;
+    mainRelay.resetCooldown(now, MIN_SWITCH_INTERVAL_MS);
+    boosterRelay.resetCooldown(now, MIN_SWITCH_INTERVAL_MS);
     lastSensorReadTime = now - SENSOR_READ_INTERVAL_MS;
 
     printHelpAndStatus();
+}
+
+void DualBrooderController::logStatus(float temp) {
+    Serial.print(F("["));
+    Serial.print(eepromEnabled ? F("EEPROM") : F("RAM"));
+    Serial.print(F(" | W"));
+    Serial.print(settings.chickWeek);
+    Serial.print(bulbForce ? F(" | FORCE ON] ") : (settings.boosterEnabled ? F(" | Large] ") : F(" | Small] ")));
+    Serial.print(F("Temp: "));
+    Serial.print(temp, 1);
+    Serial.print(F(" C | Main: "));
+    Serial.print(mainRelay.isOn() ? F("ON") : F("OFF"));
+    Serial.print(F(" | Booster: "));
+    if (bulbForce) {
+        Serial.println(F("ON (FORCED)"));
+    } else {
+        Serial.println(!settings.boosterEnabled ? F("DISABLED") : (boosterRelay.isOn() ? F("ON") : F("OFF")));
+    }
 }
 
 void DualBrooderController::update() {
@@ -262,14 +285,17 @@ void DualBrooderController::update() {
 
     if (systemLockedFault) {
         emergencyShutoff();
+        buzzer.playAlarmPulse();
         Serial.println(F("[LOCKED FAULT] Heaters OFF. Send 'R' in Serial Monitor to reset."));
         return;
     }
 
-    float temp = sensor.readTemperature();
+    float temp = sensor.readTemperatureC();
 
-    if (isnan(temp) || temp < MIN_VALID_TEMP || temp > MAX_VALID_TEMP) {
+    // Out-of-Range / Disconnected Sensor Failsafe
+    if (!sensor.isValid(temp)) {
         consecutiveBadReads++;
+        buzzer.playWarning();
         Serial.print(F("[WARN] Bad Temp Reading ("));
         Serial.print(consecutiveBadReads);
         Serial.print(F("/"));
@@ -280,13 +306,15 @@ void DualBrooderController::update() {
         if (consecutiveBadReads >= MAX_BAD_READINGS) {
             systemLockedFault = true;
             emergencyShutoff();
+            buzzer.playAlarmPulse();
             Serial.println(F("[FAULT] Sensor disconnected/invalid! Relays locked OFF."));
         }
         return;
     }
     consecutiveBadReads = 0;
 
-    if (mainOn || boosterOn) {
+    // Stuck-Sensor / Thermal Runaway Failsafe
+    if (mainRelay.isOn() || boosterRelay.isOn()) {
         if (!trackingHeatRise) {
             trackingHeatRise = true;
             heatStartTime = now;
@@ -297,13 +325,15 @@ void DualBrooderController::update() {
         } else if (now - heatStartTime >= MAX_HEATING_NO_RISE_MS) {
             systemLockedFault = true;
             emergencyShutoff();
-            Serial.println(F("[FAULT] Sensor frozen or bulb dead (no temp rise in 15m)! Locked OFF."));
+            buzzer.playAlarmPulse();
+            Serial.println(F("[FAULT] Sensor frozen or bulb dead (no temp rise in 30m)! Locked OFF."));
             return;
         }
     } else {
         trackingHeatRise = false;
     }
 
+    // Heating Control
     if (bulbForce) {
         forceBothBulbsOn(now);
     } else {
@@ -314,19 +344,5 @@ void DualBrooderController::update() {
         }
     }
 
-    Serial.print(F("["));
-    Serial.print(eepromEnabled ? F("EEPROM") : F("RAM"));
-    Serial.print(F(" | W"));
-    Serial.print(settings.chickWeek);
-    Serial.print(bulbForce ? F(" | FORCE ON] ") : (settings.boosterEnabled ? F(" | Large] ") : F(" | Small] ")));
-    Serial.print(F("Temp: "));
-    Serial.print(temp, 1);
-    Serial.print(F(" C | Main: "));
-    Serial.print(mainOn ? F("ON") : F("OFF"));
-    Serial.print(F(" | Booster: "));
-    if (bulbForce) {
-        Serial.println(F("ON (FORCED)"));
-    } else {
-        Serial.println(!settings.boosterEnabled ? F("DISABLED") : (boosterOn ? F("ON") : F("OFF")));
-    }
+    logStatus(temp);
 }
